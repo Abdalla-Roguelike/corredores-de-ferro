@@ -127,6 +127,7 @@
   #minimap{position:static;inset:auto;display:block;width:200px;height:160px}
   #mapLegend{font-size:10px;color:var(--dim);margin-top:6px;line-height:1.5}
   #mapLegend b{color:#70d5ec} #mapLegend span{color:var(--amber)}
+  #mapEnemyHint{color:#ff7087;margin-top:3px}
   @media(max-width:600px){#minimapPanel{right:10px;top:22px;width:150px}#minimap{width:150px;height:120px}}
 
   #slots{position:absolute;left:50%;bottom:22px;transform:translateX(-50%);display:flex;gap:8px}
@@ -170,6 +171,8 @@
   #bossBar{position:absolute;left:50%;top:62px;transform:translateX(-50%);width:min(520px,70%);text-align:center;font-size:13px;letter-spacing:.1em;text-transform:uppercase;display:none}
   #bossBar .bb{height:8px;background:#2a1f26;margin-top:4px;border:1px solid var(--line)}
   #bossFill{height:100%;background:#c9538f;width:100%}
+  #prepBanner{position:absolute;left:50%;top:66px;transform:translateX(-50%);width:max-content;max-width:78vw;text-align:center;background:var(--panel);border:1px solid var(--amber);padding:7px 12px;color:var(--ink);font-size:13px}
+  #prepBanner strong{color:var(--amber);display:block}
   #pickMsg{position:absolute;left:50%;bottom:92px;transform:translateX(-50%);font-size:13px;color:var(--amber);opacity:0}
 </style>
 </head>
@@ -189,6 +192,7 @@
   </div>
   <div id="roomTag"><i id="roomNum">1</i><span id="roomTxt">Entrada</span></div>
   <div id="bossBar"><span id="bossName"></span><div class="bb"><div id="bossFill"></div></div></div>
+  <div id="prepBanner" class="hidden"><strong id="prepCountdown"></strong><span>Compre, recarregue ou mude de posição · <kbd>F</kbd> iniciar agora</span></div>
   <div class="botL">
     <div class="lab">Vida</div>
     <div class="big" id="hp">100</div>
@@ -210,7 +214,7 @@
 <div id="shop" class="hidden">
   <div class="box">
     <h1 id="shopTitle">Loja</h1>
-    <div class="wallet">Créditos <b id="shopCredits">0</b> &nbsp;·&nbsp; <kbd style="border:1px solid var(--line);padding:0 5px">E</kbd> ou Esc para sair &nbsp;·&nbsp; uma cota de munição é liberada a cada horda derrotada</div>
+    <div class="wallet">Créditos <b id="shopCredits">0</b> &nbsp;·&nbsp; <kbd style="border:1px solid var(--line);padding:0 5px">E</kbd> ou Esc para sair</div>
     <div id="shopTabs"></div>
     <div id="shopList"></div>
     <button class="start" id="shopClose" style="margin-top:18px;font-size:16px;padding:10px 24px">Fechar</button>
@@ -1099,7 +1103,21 @@ function drawMinimap(){
     ctx.beginPath(); ctx.arc(x,z,6,0,Math.PI*2); ctx.fill(); ctx.stroke();
     ctx.fillStyle = "#090c14"; ctx.font = "700 9px sans-serif"; ctx.textAlign = "center"; ctx.fillText("$", x, z+3.5);
   }
-  if(contactT>25 && state==="playing" && Math.floor(performance.now()/450)%2===0){
+  const lastFoes = foesAtWaveEnd();
+  const showSearch = lastFoes.length>0 && endSearchT>=5;
+  mapEnemyHint.classList.toggle("hidden",!showSearch);
+  if(showSearch){
+    const markedRooms = new Set();
+    for(const e of lastFoes){
+      const p = e.g.position, roomIndex = roomIndexAt(p.x,p.z), room = ROOMS[roomIndex];
+      if(room && markedRooms.has(roomIndex)) continue;
+      if(room) markedRooms.add(roomIndex);
+      const x = room ? room.x+room.w/2 : Math.floor(p.x/CELL)+0.5;
+      const z = room ? room.z+room.h/2 : Math.floor(p.z/CELL)+0.5;
+      ctx.strokeStyle = "#ff7087"; ctx.fillStyle = "rgba(255,58,90,.28)"; ctx.lineWidth = 2.5;
+      ctx.beginPath(); ctx.arc(ox+x*scale,oz+z*scale,9,0,Math.PI*2); ctx.fill(); ctx.stroke();
+    }
+  } else if(!lastFoes.length && contactT>25 && state==="playing" && Math.floor(performance.now()/450)%2===0){
     ctx.fillStyle = "#ff3a5a"; ctx.strokeStyle = "#090c14"; ctx.lineWidth = 2;
     enemies.forEach(e=>{ if(e.dying>0) return; const x = ox+e.g.position.x/CELL*scale, z = oz+e.g.position.z/CELL*scale; ctx.beginPath(); ctx.arc(x,z,5,0,Math.PI*2); ctx.fill(); ctx.stroke(); });
   }
@@ -1130,6 +1148,37 @@ let arcAnim = null, ES = null, losMode = false, enemyMode = false, arcade = null
 const SH_TOPS = {};
 const FALLEN = {};
 let contactT = 0, CAT = null; const LAD = {on:false, feet:0};
+let endSearchT = 0;
+const mapEnemyHint = document.createElement("div");
+mapEnemyHint.id = "mapEnemyHint";
+mapEnemyHint.className = "hidden";
+mapEnemyHint.textContent = "◯ Área dos últimos inimigos";
+document.getElementById("mapLegend").appendChild(mapEnemyHint);
+
+function foesAtWaveEnd(){
+  if(state!=="playing" || toSpawn>0 || breakT>=0) return [];
+  const remaining = [];
+  for(const e of enemies){
+    if(e.dying>0) continue;
+    remaining.push(e);
+    if(remaining.length>2) return [];
+  }
+  return remaining;
+}
+function updateEndSearch(dt){
+  const remaining = foesAtWaveEnd();
+  if(!remaining.length){
+    endSearchT = 0;
+    return;
+  }
+  // Depois de encontrar a pista, ela acompanha os inimigos até acabar a onda.
+  if(endSearchT>=5) return;
+  const inContact = remaining.some(e=>{
+    const p = e.g.position;
+    return dist2(p.x,p.z,player.x,player.z)<30*30 && hasLOS(player.x,player.z,p.x,p.z,0.15,true);
+  });
+  endSearchT = inContact ? 0 : endSearchT+dt;
+}
 const ladHint = document.createElement('div'); ladHint.style.cssText = 'position:absolute;left:50%;bottom:150px;transform:translateX(-50%);color:#ffd070;font:700 14px system-ui;letter-spacing:.08em;text-shadow:0 0 8px #000;pointer-events:none;opacity:0;z-index:5'; ladHint.textContent = 'Segure W para subir'; document.body.appendChild(ladHint); const CAT_H = 4.8;
 function catRamp(x,z){
   if(!CAT || !CAT.alive) return 0;
@@ -2291,7 +2340,7 @@ function mPickTarget(m, flee){
 }
 function updateMerchant(dt){
   // sem contato por 30 s: dois inimigos surgem na sala mais próxima
-  if(contactT>30 && state==="playing" && breakT<0 && !shopOpen && enemies.length>0 && enemies.some(e=>!(e.dying>0)) && enemies.length<40){
+  if(contactT>30 && state==="playing" && breakT<0 && !shopOpen && enemies.length>0 && enemies.some(e=>!(e.dying>0)) && enemies.length<40 && !foesAtWaveEnd().length){
     const cells = spawnCells.filter(q=>{ const x = q[0]*CELL+2, z = q[1]*CELL+2; return Math.hypot(x-player.x,z-player.z)>=9 && !blockedMin(x,z,0.8,0); });
     const rooms = {};
     cells.forEach(q=>{ const r = roomAt[q[1]][q[0]], d = Math.hypot(q[0]*CELL+2-player.x, q[1]*CELL+2-player.z); if(!rooms[r] || d<rooms[r].d) rooms[r] = {d, list:[]}; });
@@ -3446,7 +3495,7 @@ let slot=1, grenType=0, grenCd=0, knifeCd=0, meleeSwing=0;
 let headTimer=0, runHeads=0, meleeDur=0.2, meleeHitT=0;
 let reserve=0, pAmmo=0, pReserve=0, credits=0, armor=0, meleeKey="knife", kamiLeft=0;
 let shopOpen=false, nearShop=false, nearMeleeP=null;
-let quotaG={}, quotaPistol=0, camEyeY=1.65, archerLeft=0;
+let camEyeY=1.65, archerLeft=0;
 let grenCounts = {round:0, sticky:0, claymore:0};
 const keys = {};
 const tracers = [];
@@ -3502,6 +3551,10 @@ addEventListener("keydown", e=>{
   if(state==="playing"){
     const live = locked();
     const wasShop = shopOpen;
+    if(live && !wasShop && !e.repeat && e.code==="KeyF" && breakT>=0){
+      e.preventDefault();
+      advanceWave();
+    }
     if(live && e.code==="KeyR") startReload();
     if(live && e.code==="Digit1"){
       if(slot5On && gunKey===chosenGun && mainKey){ slot = 1; selectGun(mainKey); }
@@ -3542,7 +3595,10 @@ addEventListener("mousemove", e=>{
   pitch = Math.max(-1.45, Math.min(1.45, pitch));
 });
 
-let firing = false, firingR = false, pBurst = 0, burstT = 0, burstBusy = false, fireCdR = 0, breakT = -1, breakShown = 0;
+let firing = false, firingR = false, pBurst = 0, burstT = 0, burstBusy = false, fireCdR = 0, breakT = -1;
+const PREP_SECONDS = 25;
+const prepBanner = document.getElementById("prepBanner");
+const prepCountdown = document.getElementById("prepCountdown");
 addEventListener("mousedown", e=>{
   if(shopOpen) return;
   if(state==="playing" && !locked() && !pauseMenu.classList.contains("hidden")) return;
@@ -4011,7 +4067,7 @@ function start(){
   yaw = spawnYaw; pitch = 0; wave = 1; endless = false; runKills = 0; lastHitBy = null; curRoom = -1;
   revealMinimap(); drawMinimap();
   ammo = GUNS[gunKey].mag; reserve = GUNS[gunKey].res0; pAmmo = PISTOL.mag; pReserve = PISTOL.res0;
-  credits = 40; armor = 0; meleeKey = "knife"; kamiLeft = 0; quotaG = {}; quotaPistol = 0; camEyeY = player.y; archerLeft = 0; shopOpen = false; shopEl.classList.add("hidden");
+  credits = 40; armor = 0; meleeKey = "knife"; kamiLeft = 0; camEyeY = player.y; archerLeft = 0; shopOpen = false; shopEl.classList.add("hidden");
   reloading = 0; fireCd = 0; heat = 0; overheated = false; laserT = 0; grenType = 0; grenCd = 0; knifeCd = 0;
   setSlot(1);
   document.getElementById("gunname").textContent = GUNS[gunKey].name;
@@ -4026,14 +4082,47 @@ function start(){
   placeBench(spawnX, spawnZ);
   try{ placeEgg(spawnX, spawnZ); }catch(err){}
   try{ placeMerchant(spawnX, spawnZ); }catch(err){}
+  placeWaveSupplies();
   startWave();
   state = "playing";
   softLock = false; canvas.style.cursor = "";
   resumeGame(noLockEnv ? 0 : 2);
   drawHud();
 }
+function placeWaveSupplies(){
+  spawnKit();
+  if(Math.random()<0.35) spawnAmmoBox();
+}
+function beginPreparation(){
+  breakT = PREP_SECONDS;
+  placeWaveSupplies();
+  prepBanner.classList.remove("hidden");
+  updatePrepCountdown();
+}
+function updatePrepCountdown(){
+  const label = "Preparação · onda "+(wave+1)+" em "+Math.ceil(breakT)+" s";
+  if(prepCountdown.textContent!==label) prepCountdown.textContent = label;
+}
+function advanceWave(){
+  wave++;
+  startWave();
+  drawHud();
+}
+function finishWave(){
+  const bonus = 15 + (wave+1)*5;
+  credits += bonus;
+  drawHud();
+  flashPick("Onda "+wave+" concluída · +"+bonus+" créditos", 2400);
+  if(wave===BOSS_CFG.final && !endless){
+    askEndless();
+  } else {
+    beep("clear");
+    beginPreparation();
+  }
+}
 function startWave(){
   breakT = -1;
+  prepBanner.classList.add("hidden");
   toSpawn = 4 + wave*2 + Math.floor(wave/2); spawnTimer = 0;
   kamiLeft = wave<3 ? 0 : (wave<=5 ? wave-2 : Math.min(6, 3+Math.floor((wave-5)/2)));
   archerLeft = (wave%3===0) ? 1 + wave/3 : 0;
@@ -4050,10 +4139,7 @@ function startWave(){
     else { flash("CHEFÃO: Rei de Ferro" + (tier>1 ? " (nível "+tier+")" : "") + "!"); spawnKit(4, true); }
   }
   if(wave>=5) spawnWeaponPickup();
-  if(wave>1){ const bonus = 15 + wave*5; credits += bonus; const qn = wave>=5 ? 6 : 2; unlocked.forEach(k=>{ quotaG[k] = (quotaG[k]||0)+qn; }); quotaPistol += qn; flashPick("Horda derrotada: cota de munição na loja"+(wave>=5 ? " x3" : "")+" (+"+bonus+" créditos)", 3200); }
-  spawnKit();
-  if(Math.random()<0.35) spawnAmmoBox();
-  burstLeft = 0; contactT = 0; refillCatAmmo();
+  burstLeft = 0; contactT = 0; endSearchT = 0; refillCatAmmo();
   if(wave > stats.bestWave){ stats.bestWave = wave; saveStats(); }
   if(endless){
     if(wave > stats.bestEndless){ stats.bestEndless = wave; saveStats(); }
@@ -4095,7 +4181,7 @@ document.getElementById("endBtn").onclick = ()=>{ document.getElementById("choic
 document.getElementById("moreBtn").onclick = ()=>{
   document.getElementById("choice").classList.add("hidden");
   endless = true; stats.endlessRuns++; saveStats(); state = "playing"; hud.classList.remove("hidden");
-  wave++; startWave(); drawHud(); resumeGame(noLockEnv ? 0 : 2);
+  beginPreparation(); drawHud(); resumeGame(noLockEnv ? 0 : 2);
 };
 function win(){
   if(state!=="playing") return;
@@ -4926,7 +5012,7 @@ function depenetrate(o, r, feet, dt){
 /* ---------------- loja ---------------- */
 function shopItems(){
   const guns = unlocked.filter(k=>!GUNS[k].energy).map(k=>{
-    const g = GUNS[k], r = resOf(k), q = quotaG[k]||0;
+    const g = GUNS[k], r = resOf(k);
     return {id:"ammo:"+k, name:"Munição · "+g.name+(k===gunKey ? " (em uso)" : ""), desc:"+"+g.pack+" balas  ("+r+"/"+g.maxRes+")", price:g.price, ok:r<g.maxRes};
   });
   const onS5 = slot5On;
@@ -5304,6 +5390,7 @@ function update(dt){
   if(Math.abs(player.z-oldZ)<0.000001) player.vz = 0;
   const movingSpeed = Math.hypot(player.vx,player.vz);
   minimapTimer -= dt;
+  updateEndSearch(dt);
   if(minimapTimer<=0){ revealMinimap(); drawMinimap(); minimapTimer = 0.08; }
   bob += dt*(movingSpeed>0.1 ? (run?13:9)*Math.min(1,movingSpeed/sp) : 2);
 
@@ -5411,15 +5498,12 @@ function update(dt){
       else spawnFoe(pool[(Math.random()*pool.length)|0]);
       toSpawn--; spawnTimer = Math.max(0.3, 0.55-wave*0.015);
     }
+  } else if(breakT>=0){
+    breakT -= dt;
+    if(breakT<=0) advanceWave();
+    else updatePrepCountdown();
   } else if(!enemies.some(e=>!(e.dying>0))){
-    if(wave===BOSS_CFG.final && !endless){ askEndless(); }
-    else if(breakT<0){ breakT = 7; breakShown = 0; beep("clear"); flashPick("Onda "+wave+" concluída", 1500); }
-    else {
-      breakT -= dt;
-      const n = Math.ceil(breakT);
-      if(breakT>0 && n!==breakShown && n<=6){ breakShown = n; flashPick("Próxima onda em "+n+"…", 1000); }
-      if(breakT<=0){ breakT = -1; wave++; startWave(); drawHud(); }
-    }
+    finishWave();
   }
 
   for(let i=enemies.length-1; i>=0; i--){
@@ -5836,7 +5920,7 @@ function iconKnife(){ return '<svg width="16" height="16" viewBox="0 0 16 16"><r
 function loop(){
   requestAnimationFrame(loop);
   const dt = Math.min(clock.getDelta(), 0.05);
-  if(state==="playing" && locked()) update(dt);
+  if(state==="playing" && !shopOpen && locked()) update(dt);
   renderer.render(scene, camera);
 }
 buildWorld();
